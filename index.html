@@ -3,317 +3,131 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Inventario Tornillería</title>
-  <meta name="description" content="Control de entradas, salidas y saldo de tornillos, resortes y puntillas.">
-  <meta name="theme-color" content="#1e2630">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 28 9v14l-12 7-12-7V9z' fill='%23d9480f'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff'/%3E%3C/svg%3E">
+  <title>Almacén · Tornillería</title>
+  <meta name="description" content="Saca y recibe tornillos, resortes y puntillas, y mira cuánto queda en el almacén.">
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Almacén">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230071e3'/%3E%3Cpath d='M11 7h10l2.5 4-2.5 4H11l-2.5-4z' fill='none' stroke='%23fff' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M13.5 15v8l2.5 3 2.5-3v-8' fill='none' stroke='%23fff' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="styles.css">
   <!-- SDK oficial de Supabase (versión fijada) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.105.4/dist/umd/supabase.js"></script>
+  <script src="config.js" defer></script>
+  <script src="api.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
 
-<!-- Iconos reutilizables -->
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-inv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></symbol>
-  <symbol id="i-mov" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M3 16l4 4 4-4"/><path d="M17 20V4M13 8l4-4 4 4"/></symbol>
-  <symbol id="i-nuevo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8.66 5v10L12 22l-8.66-5V7z"/><path d="M12 8v8M8 12h8"/></symbol>
-  <symbol id="i-kardex" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
-  <symbol id="i-oper" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .7 3.2 2.5 3.6 5.2"/></symbol>
-  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
-  <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.2-6 8-6s7 2 8 6"/></symbol>
-  <symbol id="i-buscar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
-  <symbol id="i-in" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v14M6 12l6 6 6-6"/></symbol>
-  <symbol id="i-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V6M6 12l6-6 6 6"/></symbol>
-</svg>
-
-<header class="topbar">
-  <div class="brand">
-    <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 28 9v14l-12 7-12-7V9z" fill="currentColor"/><circle cx="16" cy="16" r="5" fill="#fff"/></svg>
-    <div class="brand-txt">
-      <strong>Almacén · Tornillería</strong>
-      <span id="estado-conexion" class="live">Conectando…</span>
+<header class="barra">
+  <div class="barra-in">
+    <div class="marca">
+      <svg class="marca-logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0071e3"/><path d="M11 7h10l2.5 4-2.5 4H11l-2.5-4z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 15v8l2.5 3 2.5-3v-8" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>
+      <span>Almacén</span>
+      <span id="pill-demo" class="pill" hidden>Modo de prueba</span>
     </div>
+    <button id="btn-perfil" class="btn-perfil" type="button" aria-label="Identificarme"></button>
   </div>
-  <button id="btn-sesion" class="btn-sesion" type="button">
-    <svg><use href="#i-lock"/></svg><span>Ingresar con PIN</span>
-  </button>
 </header>
 
-<div id="banner" class="banner" hidden></div>
-
-<nav class="tabs" aria-label="Secciones">
-  <button class="tab activo" data-vista="inventario" type="button"><svg><use href="#i-inv"/></svg><span>Inventario</span></button>
-  <button class="tab" data-vista="movimiento" type="button"><svg><use href="#i-mov"/></svg><span class="t-largo">Entrada / Salida</span><span class="t-corto">Movimiento</span></button>
-  <button class="tab" data-vista="producto" type="button"><svg><use href="#i-nuevo"/></svg><span class="t-largo">Nueva referencia</span><span class="t-corto">Nueva ref.</span></button>
-  <button class="tab" data-vista="kardex" type="button"><svg><use href="#i-kardex"/></svg><span>Kardex</span></button>
-  <button class="tab" data-vista="operarios" type="button" hidden><svg><use href="#i-oper"/></svg><span>Operarios</span></button>
+<nav class="tabs" id="tabs" aria-label="Secciones">
+  <button class="tab activo" type="button" data-accion="ir" data-vista="inicio" id="tab-inicio"></button>
+  <button class="tab" type="button" data-accion="ir" data-vista="productos" id="tab-productos"></button>
+  <button class="tab" type="button" data-accion="ir" data-vista="solicitudes" id="tab-solicitudes"></button>
+  <button class="tab" type="button" data-accion="ir" data-vista="historial" id="tab-historial"></button>
+  <button class="tab" type="button" data-accion="ir" data-vista="ajustes" id="tab-ajustes"></button>
 </nav>
 
-<main>
+<main id="main">
+  <!-- INICIO: se dibuja desde app.js -->
+  <section id="v-inicio" class="vista activa" aria-label="Inicio"></section>
 
-  <!-- ===================== INVENTARIO ===================== -->
-  <section id="vista-inventario" class="vista activa" aria-labelledby="t-inv">
-    <h2 id="t-inv" class="sr-only" hidden>Inventario general</h2>
-    <div class="resumen">
-      <button class="kpi" type="button" data-kpi="todos"><b id="kpi-refs">0</b><span>Referencias</span></button>
-      <button class="kpi ambar" type="button" data-kpi="bajo"><b id="kpi-bajo">0</b><span>Bajo mínimo</span></button>
-      <button class="kpi rojo" type="button" data-kpi="bajo"><b id="kpi-agotado">0</b><span>Agotados</span></button>
-    </div>
-
-    <div class="filtros">
-      <div class="buscador">
-        <svg><use href="#i-buscar"/></svg>
-        <input id="f-texto" type="search" placeholder="Buscar código, calibre, material, ubicación…" autocomplete="off" aria-label="Buscar">
-      </div>
-      <div class="chips" id="f-categoria" role="group" aria-label="Categoría">
-        <button class="chip activo" data-cat="Todos" type="button">Todos</button>
-        <button class="chip" data-cat="Tornillo" type="button">Tornillos</button>
-        <button class="chip" data-cat="Resorte" type="button">Resortes</button>
-        <button class="chip" data-cat="Puntilla" type="button">Puntillas</button>
-      </div>
-      <div class="fila-filtros">
-        <select id="f-material" aria-label="Material"><option value="">Todos los materiales</option></select>
-        <label class="check"><input id="f-bajo" type="checkbox"> Solo stock bajo / agotado</label>
-      </div>
-    </div>
-
-    <div class="tabla-wrap">
-      <table class="tabla tabla-inv">
-        <thead>
-          <tr>
-            <th>Código</th><th>Calibre / medida</th><th>Material · ubicación</th>
-            <th class="num">Stock</th><th class="num">Mínimo</th><th>Estado</th><th></th>
-          </tr>
-        </thead>
-        <tbody id="inv-body"></tbody>
-      </table>
-    </div>
-    <p id="inv-vacio" class="vacio" hidden>No hay referencias que coincidan con los filtros.</p>
-  </section>
-
-  <!-- ===================== ENTRADA / SALIDA ===================== -->
-  <section id="vista-movimiento" class="vista">
-    <div class="layout-mov">
+  <!-- PRODUCTOS -->
+  <section id="v-productos" class="vista" aria-labelledby="t-productos">
+    <div class="titulo titulo-fila">
       <div>
-        <div class="tarjeta bloqueo" data-requiere="sesion">
-          <svg><use href="#i-lock"/></svg>
-          <h3>Registro protegido</h3>
-          <p>Ingrese con su PIN de operario para registrar entradas y salidas. Su nombre quedará en el kardex.</p>
-          <button class="btn btn-primario" type="button" data-abrir-pin>Ingresar con PIN</button>
-        </div>
-
-        <form id="form-mov" class="tarjeta" data-solo="sesion" novalidate>
-          <div class="segmentado" role="radiogroup" aria-label="Tipo de movimiento">
-            <button type="button" class="seg entrada" data-tipo="ENTRADA" role="radio"><svg><use href="#i-in"/></svg>Entrada</button>
-            <button type="button" class="seg salida activo" data-tipo="SALIDA" role="radio"><svg><use href="#i-out"/></svg>Salida</button>
-          </div>
-
-          <label>Referencia (código / calibre)
-            <input id="mov-buscar" type="search" placeholder="Filtrar: m6, 3/8, calibre 12, resorte…" autocomplete="off">
-            <select id="mov-producto" required></select>
-          </label>
-          <div id="mov-info" class="info-producto" hidden></div>
-
-          <div class="grid2">
-            <label>Cantidad <span id="mov-unidad" class="muted"></span> <span class="req">*</span>
-              <input id="mov-cantidad" type="number" inputmode="decimal" min="0" step="1" required>
-            </label>
-            <label id="lbl-ot">N.º orden de trabajo <span class="req">*</span>
-              <input id="mov-ot" type="text" maxlength="60" placeholder="OT-2026-0001" autocomplete="off">
-            </label>
-          </div>
-          <label><span id="lbl-ref">Destino: proyecto / área / vehículo</span>
-            <input id="mov-ref" type="text" maxlength="120" autocomplete="off">
-          </label>
-          <label>Observaciones
-            <textarea id="mov-obs" maxlength="500" rows="2"></textarea>
-          </label>
-
-          <p class="firma">Operario: <strong id="mov-operario">—</strong> · fecha y hora automáticas</p>
-          <p id="mov-error" class="error" role="alert"></p>
-          <button id="mov-enviar" class="btn btn-primario btn-grande btn-salida" type="submit">Registrar salida</button>
-        </form>
+        <h1 id="t-productos">Productos</h1>
+        <p class="sub" id="p-sub">Todo lo que hay en el almacén.</p>
       </div>
-
-      <div class="tarjeta">
-        <div class="encabezado-vista"><h3>Últimos movimientos</h3><button class="btn-texto" type="button" data-ir="kardex">Ver kardex</button></div>
-        <ul id="mov-recientes" class="recientes"></ul>
-      </div>
+      <button class="btn-circ" type="button" data-accion="nuevo-prod" id="p-nuevo" aria-label="Agregar producto" hidden></button>
     </div>
+    <div class="buscar">
+      <span id="ico-buscar-p"></span>
+      <input id="p-q" type="search" placeholder="Busca por medida, material o código" autocomplete="off" aria-label="Buscar productos">
+    </div>
+    <div class="segmentos" id="p-cat" role="group" aria-label="Tipo de producto">
+      <button class="seg activo" type="button" data-accion="p-cat" data-cat="Todos">Todos</button>
+      <button class="seg" type="button" data-accion="p-cat" data-cat="Tornillo">Tornillos</button>
+      <button class="seg" type="button" data-accion="p-cat" data-cat="Resorte">Resortes</button>
+      <button class="seg" type="button" data-accion="p-cat" data-cat="Puntilla">Puntillas</button>
+    </div>
+    <label class="interruptor">
+      <span>Mostrar solo lo que hay que pedir</span>
+      <input id="p-reponer" class="switch" type="checkbox">
+    </label>
+    <div id="p-lista"></div>
   </section>
 
-  <!-- ===================== NUEVA REFERENCIA ===================== -->
-  <section id="vista-producto" class="vista">
-    <div class="col-form">
-      <div class="tarjeta bloqueo" data-requiere="admin">
-        <svg><use href="#i-lock"/></svg>
-        <h3>Solo administradores</h3>
-        <p>Crear o editar referencias (calibres, materiales, mínimos y ubicaciones) requiere un PIN de administrador.</p>
-        <button class="btn btn-primario" type="button" data-abrir-pin>Ingresar con PIN</button>
+  <!-- SOLICITUDES -->
+  <section id="v-solicitudes" class="vista" aria-labelledby="t-solicitudes">
+    <div class="titulo titulo-fila">
+      <div>
+        <h1 id="t-solicitudes">Solicitudes</h1>
+        <p class="sub" id="s-sub">Material que se pide al almacén.</p>
       </div>
-
-      <form id="form-prod" class="tarjeta" data-solo="admin" novalidate>
-        <div class="encabezado-vista">
-          <h2 id="prod-titulo">Nueva referencia / calibre</h2>
-          <button id="prod-cancelar" class="btn-texto" type="button" hidden>Cancelar edición</button>
-        </div>
-        <div class="grid2">
-          <label>Categoría <span class="req">*</span>
-            <select id="prod-categoria" required>
-              <option value="Tornillo">Tornillo</option>
-              <option value="Resorte">Resorte</option>
-              <option value="Puntilla">Puntilla</option>
-            </select>
-          </label>
-          <label>Unidad de medida <span class="req">*</span>
-            <select id="prod-unidad" required>
-              <option value="Unidad">Unidad</option>
-              <option value="Caja x 100">Caja x 100</option>
-              <option value="Kilogramo">Kilogramo</option>
-            </select>
-          </label>
-        </div>
-        <label>Calibre / medida <span class="req">*</span>
-          <input id="prod-calibre" list="dl-calibres" maxlength="80" required placeholder='M6 x 20 mm · 1/4" x 2" · Calibre 12 · Alambre 2 mm x L50 mm' autocomplete="off">
-        </label>
-        <label>Material / acabado <span class="req">*</span>
-          <input id="prod-material" list="dl-materiales" maxlength="80" required placeholder="Acero inoxidable A2, Galvanizado, Templado…" autocomplete="off">
-        </label>
-        <label>Código (SKU) <span class="req">*</span>
-          <input id="prod-id" class="mono" maxlength="40" required placeholder="TOR-M6X20-INOX" autocomplete="off" autocapitalize="characters">
-          <span class="ayuda">Se sugiere automáticamente; puede editarlo. Letras, números, guion o punto. No se puede cambiar después.</span>
-        </label>
-        <div class="grid2">
-          <label>Stock mínimo (reorden) <span class="req">*</span>
-            <input id="prod-minimo" type="number" inputmode="decimal" min="0" step="any" required value="0">
-          </label>
-          <label>Ubicación en almacén
-            <input id="prod-ubicacion" maxlength="40" placeholder="Estante E1 - Gaveta 03" autocomplete="off">
-          </label>
-        </div>
-        <label id="lbl-stock-inicial">Stock inicial
-          <input id="prod-stock-inicial" type="number" inputmode="decimal" min="0" step="any" value="0">
-          <span class="ayuda">Se registra como ENTRADA "INVENTARIO INICIAL" en el kardex.</span>
-        </label>
-        <label>Descripción
-          <input id="prod-descripcion" maxlength="200" placeholder="Cabeza hexagonal DIN 933, rosca completa…" autocomplete="off">
-        </label>
-        <label class="check" id="lbl-activo" hidden><input id="prod-activo" type="checkbox" checked> Referencia activa</label>
-        <p id="prod-error" class="error" role="alert"></p>
-        <button id="prod-enviar" class="btn btn-primario btn-grande" type="submit">Crear referencia</button>
-      </form>
+      <button class="btn-circ" type="button" data-accion="flujo" data-tipo="SOLICITUD" id="s-nueva" aria-label="Pedir material" hidden></button>
     </div>
-    <datalist id="dl-calibres"></datalist>
-    <datalist id="dl-materiales"></datalist>
+    <div class="segmentos" id="s-estado" role="group" aria-label="Estado">
+      <button class="seg activo" type="button" data-accion="s-estado" data-estado="PENDIENTE">Pendientes<span id="s-cuenta"></span></button>
+      <button class="seg" type="button" data-accion="s-estado" data-estado="CERRADAS">Atendidas</button>
+      <button class="seg" type="button" data-accion="s-estado" data-estado="TODAS">Todas</button>
+    </div>
+    <div id="s-lista"></div>
   </section>
 
-  <!-- ===================== KARDEX ===================== -->
-  <section id="vista-kardex" class="vista">
-    <div class="tarjeta">
-      <div class="filtros-kardex">
-        <label class="ancho">Referencia
-          <select id="k-producto"><option value="">Todas las referencias</option></select>
-        </label>
-        <label>Tipo
-          <select id="k-tipo">
-            <option value="">Entradas y salidas</option>
-            <option value="ENTRADA">Solo entradas</option>
-            <option value="SALIDA">Solo salidas</option>
-          </select>
-        </label>
-        <label>Desde <input id="k-desde" type="date"></label>
-        <label>Hasta <input id="k-hasta" type="date"></label>
-        <label class="ancho">Buscar OT / destino / operario
-          <input id="k-texto" type="search" placeholder="OT-2026-0147, Torre Norte, Carlos…" autocomplete="off">
-        </label>
-      </div>
-      <div class="encabezado-vista" style="margin:0">
-        <span id="k-conteo" class="muted small"></span>
-        <button id="k-exportar" class="btn" type="button">Exportar CSV</button>
+  <!-- HISTORIAL -->
+  <section id="v-historial" class="vista" aria-labelledby="t-historial">
+    <div class="titulo">
+      <h1 id="t-historial">Historial</h1>
+      <p class="sub">Todo lo que ha entrado y salido del almacén.</p>
+    </div>
+    <div class="buscar">
+      <span id="ico-buscar-h"></span>
+      <input id="h-q" type="search" placeholder="Busca orden de trabajo, persona o producto" autocomplete="off" aria-label="Buscar en el historial">
+    </div>
+    <div class="segmentos" id="h-tipo" role="group" aria-label="Tipo de movimiento">
+      <button class="seg activo" type="button" data-accion="h-tipo" data-tipo="">Todo</button>
+      <button class="seg" type="button" data-accion="h-tipo" data-tipo="ENTRADA">Lo que entró</button>
+      <button class="seg" type="button" data-accion="h-tipo" data-tipo="SALIDA">Lo que salió</button>
+    </div>
+    <div id="h-chip"></div>
+    <button class="enlace" type="button" data-accion="h-mas" id="h-mas" style="margin:0 4px 12px">Más filtros</button>
+    <div id="h-filtros" class="lista filtros-extra" hidden>
+      <label class="campo"><span>Producto</span><select id="h-prod"><option value="">Todos los productos</option></select></label>
+      <label class="campo"><span>Desde</span><input id="h-desde" type="date"></label>
+      <label class="campo"><span>Hasta</span><input id="h-hasta" type="date"></label>
+      <div class="acciones-filtro">
+        <button class="enlace" type="button" data-accion="h-limpiar">Quitar filtros</button>
+        <button class="enlace" type="button" data-accion="h-csv">Descargar para Excel</button>
       </div>
     </div>
-    <div id="k-resumen" class="kardex-resumen" hidden></div>
-    <div class="tabla-wrap">
-      <table class="tabla tabla-kardex">
-        <thead>
-          <tr>
-            <th>Fecha / hora</th><th>Referencia</th><th>Mov.</th><th class="num">Cantidad</th>
-            <th class="num">Saldo</th><th>OT · destino · observaciones</th><th>Operario</th>
-          </tr>
-        </thead>
-        <tbody id="k-body"></tbody>
-      </table>
-    </div>
-    <p id="k-vacio" class="vacio" hidden>Sin movimientos para los filtros seleccionados.</p>
+    <div id="h-lista"></div>
+    <p id="h-conteo" class="pie-app"></p>
   </section>
 
-  <!-- ===================== OPERARIOS (admin) ===================== -->
-  <section id="vista-operarios" class="vista">
-    <div class="col-form">
-      <div class="tarjeta bloqueo" data-requiere="admin">
-        <svg><use href="#i-lock"/></svg>
-        <h3>Solo administradores</h3>
-        <p>La gestión de operarios y PIN requiere un administrador.</p>
-        <button class="btn btn-primario" type="button" data-abrir-pin>Ingresar con PIN</button>
-      </div>
-      <div data-solo="admin">
-        <form id="form-oper" class="tarjeta" novalidate>
-          <h2>Nuevo operario</h2>
-          <div class="grid2">
-            <label>Nombre completo <span class="req">*</span>
-              <input id="oper-nombre" maxlength="60" required autocomplete="off">
-            </label>
-            <label>Rol
-              <select id="oper-rol">
-                <option value="operario">Operario (entradas y salidas)</option>
-                <option value="admin">Administrador (todo)</option>
-              </select>
-            </label>
-          </div>
-          <label>PIN (4 a 8 dígitos) <span class="req">*</span>
-            <input id="oper-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" required autocomplete="new-password">
-            <span class="ayuda">Recomendado: 6 dígitos. Se guarda cifrado (bcrypt); nadie puede volver a verlo.</span>
-          </label>
-          <p id="oper-error" class="error" role="alert"></p>
-          <button class="btn btn-primario" type="submit">Crear operario</button>
-        </form>
-        <div class="tabla-wrap">
-          <table class="tabla tabla-oper">
-            <thead><tr><th>Operario</th><th>Estado</th><th></th></tr></thead>
-            <tbody id="oper-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </section>
+  <!-- AJUSTES: se dibuja desde app.js -->
+  <section id="v-ajustes" class="vista" aria-label="Ajustes"></section>
 </main>
 
-<!-- ===================== DIÁLOGO PIN ===================== -->
-<dialog id="dlg-pin" aria-labelledby="pin-titulo">
-  <form id="form-pin" class="dlg-cuerpo" novalidate>
-    <h2 id="pin-titulo"><svg width="22" height="22"><use href="#i-lock"/></svg>Ingreso de operario</h2>
-    <label>Operario
-      <select id="pin-operario" required></select>
-    </label>
-    <label>PIN
-      <input id="pin-valor" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required>
-    </label>
-    <div class="teclado" aria-label="Teclado numérico">
-      <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
-      <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
-      <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
-      <button type="button" data-k="borrar" aria-label="Borrar">⌫</button><button type="button" data-k="0">0</button><button type="button" data-k="limpiar" aria-label="Limpiar">C</button>
-    </div>
-    <p id="pin-error" class="error" role="alert"></p>
-    <div class="dlg-acciones">
-      <button id="pin-cancelar" class="btn" type="button">Cancelar</button>
-      <button id="pin-ok" class="btn btn-primario" type="submit">Ingresar</button>
-    </div>
-  </form>
+<!-- Panel inferior reutilizable (identificarse, sacar/recibir, detalle, formularios) -->
+<dialog id="hoja" class="hoja" aria-modal="true">
+  <div class="agarre" aria-hidden="true"></div>
+  <div id="hoja-cont"></div>
 </dialog>
 
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="aviso" class="aviso" role="status" aria-live="polite"></div>
 </body>
 </html>

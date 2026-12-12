@@ -28,12 +28,17 @@ create table if not exists privado.operarios (
   id_operario       uuid primary key default gen_random_uuid(),
   nombre            text not null unique check (length(trim(nombre)) between 3 and 60),
   pin_hash          text not null,
-  rol               text not null default 'operario' check (rol in ('operario', 'admin')),
+  rol               text not null default 'operario',
   activo            boolean not null default true,
   intentos_fallidos int not null default 0,
   bloqueado_hasta   timestamptz,
   creado_en         timestamptz not null default now()
 );
+
+-- Perfiles: admin (todo) · operario (almacén) · compras · solicitante (solicitudes)
+alter table privado.operarios drop constraint if exists operarios_rol_check;
+alter table privado.operarios add constraint operarios_rol_check
+  check (rol in ('admin', 'operario', 'compras', 'solicitante'));
 
 create table if not exists privado.sesiones (
   token       uuid primary key default gen_random_uuid(),
@@ -79,6 +84,27 @@ create table if not exists public.movimientos (
 create index if not exists idx_mov_fecha            on public.movimientos (fecha_hora desc);
 create index if not exists idx_mov_producto_fecha   on public.movimientos (id_producto, fecha_hora desc);
 
+-- Solicitudes de material: alguien pide, el almacén entrega (genera una SALIDA) o rechaza.
+create table if not exists public.solicitudes (
+  id_solicitud       bigint generated always as identity primary key,
+  id_producto        text not null references public.productos (id_producto) on delete restrict,
+  cantidad           numeric(12,3) not null check (cantidad > 0),
+  orden_trabajo      text not null check (length(trim(orden_trabajo)) > 0),
+  destino            text,
+  nota               text,
+  estado             text not null default 'PENDIENTE'
+                     check (estado in ('PENDIENTE', 'ENTREGADA', 'RECHAZADA', 'CANCELADA')),
+  id_solicitante     uuid references privado.operarios (id_operario),
+  nombre_solicitante text not null,
+  creada_en          timestamptz not null default now(),
+  id_atiende         uuid references privado.operarios (id_operario),
+  nombre_atiende     text,
+  atendida_en        timestamptz,
+  motivo             text,
+  id_movimiento      bigint references public.movimientos (id_movimiento)
+);
+create index if not exists idx_sol_estado on public.solicitudes (estado, creada_en desc);
+
 -- El kardex no se edita ni se borra: los errores se corrigen con un movimiento de ajuste.
 create or replace function privado.kardex_inmutable()
 returns trigger language plpgsql set search_path = '' as $$
@@ -100,17 +126,20 @@ create trigger trg_kardex_inmutable
 
 alter table public.productos   enable row level security;
 alter table public.movimientos enable row level security;
+alter table public.solicitudes enable row level security;
 alter table privado.operarios  enable row level security;
 alter table privado.sesiones   enable row level security;
 
 drop policy if exists "productos_lectura"   on public.productos;
 drop policy if exists "movimientos_lectura" on public.movimientos;
+drop policy if exists "solicitudes_lectura" on public.solicitudes;
 create policy "productos_lectura"   on public.productos   for select to anon, authenticated using (true);
 create policy "movimientos_lectura" on public.movimientos for select to anon, authenticated using (true);
+create policy "solicitudes_lectura" on public.solicitudes for select to anon, authenticated using (true);
 
 -- Supabase concede ALL por defecto a anon/authenticated en tablas nuevas: lo retiramos.
-revoke all on public.productos, public.movimientos from anon, authenticated;
-grant select on public.productos, public.movimientos to anon, authenticated;
+revoke all on public.productos, public.movimientos, public.solicitudes from anon, authenticated;
+grant select on public.productos, public.movimientos, public.solicitudes to anon, authenticated;
 revoke all on all tables in schema privado from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------
@@ -237,15 +266,42 @@ begin
   return v_id;
 end $$;
 
+-- Crear usuarios iniciales de cualquier perfil (SOLO desde el SQL Editor).
+-- Si el nombre ya existe no hace nada y devuelve NULL.
+create or replace function privado.crear_usuario_inicial(p_nombre text, p_pin text, p_rol text)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_id uuid;
+begin
+  if p_rol not in ('admin', 'operario', 'compras', 'solicitante') then
+    raise exception 'Perfil inválido: %', p_rol;
+  end if;
+  perform privado.validar_pin(p_pin);
+  insert into privado.operarios (nombre, pin_hash, rol)
+  values (trim(p_nombre), extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), p_rol)
+  on conflict (nombre) do nothing
+  returning id_operario into v_id;
+  return v_id;
+end $$;
+
+-- Exige que el usuario tenga uno de los perfiles indicados.
+create or replace function privado.exigir_rol(p_op privado.operarios, p_roles text[], p_accion text)
+returns void language plpgsql set search_path = '' as $$
+begin
+  if not (p_op.rol = any (p_roles)) then
+    raise exception 'Tu perfil no permite %.', p_accion using hint = 'SIN_PERMISO';
+  end if;
+end $$;
+
 -- ---------------------------------------------------------------------
 -- 4. API PÚBLICA (RPC) — lo único que la web puede ejecutar
 -- ---------------------------------------------------------------------
 
 -- Lista de operarios activos para el selector de ingreso (sin PIN).
+drop function if exists public.listar_operarios();
 create or replace function public.listar_operarios()
-returns table (id_operario uuid, nombre text)
+returns table (id_operario uuid, nombre text, rol text)
 language sql stable security definer set search_path = '' as $$
-  select o.id_operario, o.nombre from privado.operarios o where o.activo order by o.nombre;
+  select o.id_operario, o.nombre, o.rol from privado.operarios o where o.activo order by o.nombre;
 $$;
 
 -- Ingreso con PIN. Devuelve JSON {ok, ...}. No usa RAISE en los fallos
@@ -325,6 +381,11 @@ declare
   v_mov public.movimientos;
 begin
   v_op  := privado.operario_de_sesion(p_token);
+  if upper(trim(coalesce(p_tipo_movimiento, ''))) = 'SALIDA' then
+    perform privado.exigir_rol(v_op, array['admin', 'operario'], 'sacar material del almacén');
+  else
+    perform privado.exigir_rol(v_op, array['admin', 'operario', 'compras'], 'recibir material');
+  end if;
   v_mov := privado.aplicar_movimiento(v_op.id_operario, v_op.nombre, p_id_producto, p_tipo_movimiento,
                                       p_cantidad, p_orden_trabajo, p_referencia_destino, p_observaciones);
   return to_jsonb(v_mov);
@@ -454,8 +515,8 @@ begin
   if length(v_nombre) < 3 then
     raise exception 'El nombre debe tener al menos 3 caracteres.';
   end if;
-  if coalesce(p_rol, '') not in ('operario', 'admin') then
-    raise exception 'Rol inválido: %', p_rol;
+  if coalesce(p_rol, '') not in ('admin', 'operario', 'compras', 'solicitante') then
+    raise exception 'Perfil inválido: %', p_rol;
   end if;
   perform privado.validar_pin(p_pin);
   if exists (select 1 from privado.operarios where lower(nombre) = lower(v_nombre)) then
@@ -468,32 +529,44 @@ begin
   return jsonb_build_object('id_operario', v_id, 'nombre', v_nombre, 'rol', p_rol);
 end $$;
 
+drop function if exists public.admin_actualizar_operario(uuid, uuid, text, text, boolean);
 create or replace function public.admin_actualizar_operario(
   p_token       uuid,
   p_id_operario uuid,
   p_pin_nuevo   text    default null,
   p_rol         text    default null,
-  p_activo      boolean default null)
+  p_activo      boolean default null,
+  p_nombre      text    default null)
 returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_admin privado.operarios;
+  v_admin  privado.operarios;
+  v_nombre text := nullif(left(trim(coalesce(p_nombre, '')), 60), '');
 begin
   v_admin := privado.operario_de_sesion(p_token, true);
-  if p_id_operario = v_admin.id_operario and (p_activo is false or p_rol = 'operario') then
+  if p_id_operario = v_admin.id_operario and (p_activo is false or (p_rol is not null and p_rol <> 'admin')) then
     raise exception 'No puede desactivarse ni quitarse el rol de administrador a sí mismo.';
   end if;
   if p_pin_nuevo is not null then
     perform privado.validar_pin(p_pin_nuevo);
   end if;
-  if p_rol is not null and p_rol not in ('operario', 'admin') then
-    raise exception 'Rol inválido: %', p_rol;
+  if p_rol is not null and p_rol not in ('admin', 'operario', 'compras', 'solicitante') then
+    raise exception 'Perfil inválido: %', p_rol;
+  end if;
+  if v_nombre is not null then
+    if length(v_nombre) < 3 then
+      raise exception 'El nombre debe tener al menos 3 caracteres.';
+    end if;
+    if exists (select 1 from privado.operarios where lower(nombre) = lower(v_nombre) and id_operario <> p_id_operario) then
+      raise exception 'Ya existe una persona llamada %.', v_nombre;
+    end if;
   end if;
 
   update privado.operarios
      set pin_hash          = case when p_pin_nuevo is not null
                                   then extensions.crypt(p_pin_nuevo, extensions.gen_salt('bf', 8))
                                   else pin_hash end,
+         nombre            = coalesce(v_nombre, nombre),
          rol               = coalesce(p_rol, rol),
          activo            = coalesce(p_activo, activo),
          intentos_fallidos = case when p_pin_nuevo is not null or p_activo then 0 else intentos_fallidos end,
@@ -511,6 +584,178 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- 4b. SOLICITUDES DE MATERIAL
+-- ---------------------------------------------------------------------
+
+-- Pedir material (perfiles: solicitante, operario, admin).
+create or replace function public.crear_solicitud(
+  p_token         uuid,
+  p_id_producto   text,
+  p_cantidad      numeric,
+  p_orden_trabajo text,
+  p_destino       text default null,
+  p_nota          text default null)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_op   privado.operarios;
+  v_prod public.productos;
+  v_cant numeric := round(p_cantidad, 3);
+  v_sol  public.solicitudes;
+begin
+  v_op := privado.operario_de_sesion(p_token);
+  perform privado.exigir_rol(v_op, array['admin', 'operario', 'solicitante'], 'hacer solicitudes');
+  select * into v_prod from public.productos where id_producto = upper(trim(p_id_producto));
+  if not found or not v_prod.activo then
+    raise exception 'La referencia % no existe o está inactiva.', p_id_producto;
+  end if;
+  if v_cant is null or v_cant <= 0 then
+    raise exception 'La cantidad debe ser mayor que cero.';
+  end if;
+  if v_prod.unidad_medida <> 'Kilogramo' and v_cant <> trunc(v_cant) then
+    raise exception 'La unidad "%" solo admite cantidades enteras.', v_prod.unidad_medida;
+  end if;
+  if coalesce(trim(p_orden_trabajo), '') = '' then
+    raise exception 'La solicitud requiere el número de orden de trabajo.';
+  end if;
+
+  insert into public.solicitudes (id_producto, cantidad, orden_trabajo, destino, nota, id_solicitante, nombre_solicitante)
+  values (v_prod.id_producto, v_cant, left(trim(p_orden_trabajo), 60),
+          nullif(left(trim(coalesce(p_destino, '')), 120), ''),
+          nullif(left(trim(coalesce(p_nota, '')), 500), ''),
+          v_op.id_operario, v_op.nombre)
+  returning * into v_sol;
+  return to_jsonb(v_sol);
+end $$;
+
+-- Entregar (genera la SALIDA en el kardex) o rechazar (perfiles: operario, admin).
+create or replace function public.atender_solicitud(
+  p_token        uuid,
+  p_id_solicitud bigint,
+  p_accion       text,
+  p_motivo       text default null)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_op  privado.operarios;
+  v_sol public.solicitudes;
+  v_mov public.movimientos;
+begin
+  v_op := privado.operario_de_sesion(p_token);
+  perform privado.exigir_rol(v_op, array['admin', 'operario'], 'atender solicitudes');
+  select * into v_sol from public.solicitudes where id_solicitud = p_id_solicitud for update;
+  if not found then
+    raise exception 'La solicitud #% no existe.', p_id_solicitud;
+  end if;
+  if v_sol.estado <> 'PENDIENTE' then
+    raise exception 'La solicitud #% ya no está pendiente (%).', p_id_solicitud, lower(v_sol.estado);
+  end if;
+
+  if upper(coalesce(p_accion, '')) = 'ENTREGAR' then
+    v_mov := privado.aplicar_movimiento(
+      v_op.id_operario, v_op.nombre, v_sol.id_producto, 'SALIDA', v_sol.cantidad,
+      v_sol.orden_trabajo, v_sol.destino,
+      left(format('Solicitud #%s de %s', v_sol.id_solicitud, v_sol.nombre_solicitante)
+           || coalesce(' · ' || v_sol.nota, ''), 500));
+    update public.solicitudes
+       set estado = 'ENTREGADA', id_atiende = v_op.id_operario, nombre_atiende = v_op.nombre,
+           atendida_en = now(), id_movimiento = v_mov.id_movimiento
+     where id_solicitud = v_sol.id_solicitud
+    returning * into v_sol;
+  elsif upper(coalesce(p_accion, '')) = 'RECHAZAR' then
+    if coalesce(trim(p_motivo), '') = '' then
+      raise exception 'Escribe el motivo del rechazo.';
+    end if;
+    update public.solicitudes
+       set estado = 'RECHAZADA', id_atiende = v_op.id_operario, nombre_atiende = v_op.nombre,
+           atendida_en = now(), motivo = left(trim(p_motivo), 300)
+     where id_solicitud = v_sol.id_solicitud
+    returning * into v_sol;
+  else
+    raise exception 'Acción inválida: %', p_accion;
+  end if;
+  return to_jsonb(v_sol);
+end $$;
+
+-- Cancelar una solicitud pendiente (quien la hizo, o un administrador).
+create or replace function public.cancelar_solicitud(p_token uuid, p_id_solicitud bigint)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_op  privado.operarios;
+  v_sol public.solicitudes;
+begin
+  v_op := privado.operario_de_sesion(p_token);
+  select * into v_sol from public.solicitudes where id_solicitud = p_id_solicitud for update;
+  if not found then
+    raise exception 'La solicitud #% no existe.', p_id_solicitud;
+  end if;
+  if v_sol.id_solicitante is distinct from v_op.id_operario and v_op.rol <> 'admin' then
+    raise exception 'Solo quien hizo la solicitud puede cancelarla.' using hint = 'SIN_PERMISO';
+  end if;
+  if v_sol.estado <> 'PENDIENTE' then
+    raise exception 'La solicitud #% ya no está pendiente.', p_id_solicitud;
+  end if;
+  update public.solicitudes
+     set estado = 'CANCELADA', id_atiende = v_op.id_operario, nombre_atiende = v_op.nombre, atendida_en = now()
+   where id_solicitud = v_sol.id_solicitud
+  returning * into v_sol;
+  return to_jsonb(v_sol);
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 4c. RESTAURAR COPIA DE SEGURIDAD (solo administrador y solo con la base vacía)
+--     Pensado para recuperar el inventario en un proyecto nuevo de Supabase.
+-- ---------------------------------------------------------------------
+create or replace function public.restaurar_copia(p_token uuid, p_copia jsonb)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  n_prod int; n_mov int; n_sol int;
+begin
+  perform privado.operario_de_sesion(p_token, true);
+  if coalesce(p_copia ->> 'app', '') <> 'inventario-tornilleria' then
+    raise exception 'El archivo no es una copia de seguridad de esta app.';
+  end if;
+  if exists (select 1 from public.productos) or exists (select 1 from public.movimientos) then
+    raise exception 'Solo se puede restaurar en una base de datos vacía (sin productos ni movimientos).';
+  end if;
+
+  insert into public.productos (id_producto, categoria, calibre_medida, material_acabado, unidad_medida,
+                                stock_actual, stock_minimo, ubicacion_almacen, descripcion, activo, creado_en, actualizado_en)
+  select x.id_producto, x.categoria, x.calibre_medida, x.material_acabado, x.unidad_medida,
+         x.stock_actual, coalesce(x.stock_minimo, 0), x.ubicacion_almacen, x.descripcion, coalesce(x.activo, true),
+         coalesce(x.creado_en, now()), coalesce(x.actualizado_en, now())
+    from jsonb_to_recordset(coalesce(p_copia -> 'productos', '[]'::jsonb)) as x(
+         id_producto text, categoria text, calibre_medida text, material_acabado text, unidad_medida text,
+         stock_actual numeric, stock_minimo numeric, ubicacion_almacen text, descripcion text, activo boolean,
+         creado_en timestamptz, actualizado_en timestamptz);
+  get diagnostics n_prod = row_count;
+
+  insert into public.movimientos (id_producto, tipo_movimiento, cantidad, saldo_resultante, fecha_hora,
+                                  nombre_operario, orden_trabajo, referencia_destino, observaciones)
+  select x.id_producto, x.tipo_movimiento, x.cantidad, x.saldo_resultante, x.fecha_hora,
+         x.nombre_operario, x.orden_trabajo, x.referencia_destino, x.observaciones
+    from jsonb_to_recordset(coalesce(p_copia -> 'movimientos', '[]'::jsonb)) as x(
+         id_movimiento bigint, id_producto text, tipo_movimiento text, cantidad numeric, saldo_resultante numeric,
+         fecha_hora timestamptz, nombre_operario text, orden_trabajo text, referencia_destino text, observaciones text)
+   order by x.id_movimiento;
+  get diagnostics n_mov = row_count;
+
+  insert into public.solicitudes (id_producto, cantidad, orden_trabajo, destino, nota, estado, nombre_solicitante,
+                                  creada_en, nombre_atiende, atendida_en, motivo)
+  select x.id_producto, x.cantidad, x.orden_trabajo, x.destino, x.nota, x.estado, x.nombre_solicitante,
+         x.creada_en, x.nombre_atiende, x.atendida_en, x.motivo
+    from jsonb_to_recordset(coalesce(p_copia -> 'solicitudes', '[]'::jsonb)) as x(
+         id_solicitud bigint, id_producto text, cantidad numeric, orden_trabajo text, destino text, nota text,
+         estado text, nombre_solicitante text, creada_en timestamptz, nombre_atiende text, atendida_en timestamptz, motivo text)
+   order by x.id_solicitud;
+  get diagnostics n_sol = row_count;
+
+  return jsonb_build_object('productos', n_prod, 'movimientos', n_mov, 'solicitudes', n_sol);
+end $$;
+
+-- ---------------------------------------------------------------------
 -- 5. PERMISOS DE EJECUCIÓN
 --    Postgres concede EXECUTE a PUBLIC por defecto: lo retiramos y damos
 --    acceso explícito solo a la API pública.
@@ -524,7 +769,8 @@ begin
        and p.proname = any (array[
          'listar_operarios', 'iniciar_sesion', 'sesion_actual', 'cerrar_sesion',
          'registrar_movimiento', 'crear_producto', 'actualizar_producto',
-         'admin_listar_operarios', 'admin_crear_operario', 'admin_actualizar_operario'])
+         'admin_listar_operarios', 'admin_crear_operario', 'admin_actualizar_operario',
+         'crear_solicitud', 'atender_solicitud', 'cancelar_solicitud', 'restaurar_copia'])
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to anon, authenticated', f);
@@ -548,6 +794,10 @@ begin
     end;
     begin
       alter publication supabase_realtime add table public.movimientos;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.solicitudes;
     exception when duplicate_object then null;
     end;
   end if;
@@ -608,16 +858,22 @@ begin
   perform privado.aplicar_movimiento(null, 'Sistema (ejemplo)', 'RES-C1X25-INOX', 'SALIDA', 20,  'OT-2026-0150', 'Línea 2 - válvulas',            null, now() - interval '3 days');
   perform privado.aplicar_movimiento(null, 'Sistema (ejemplo)', 'PUN-3C10-CAB',   'SALIDA', 8.8, 'OT-2026-0152', 'Formaleta obra Torre Norte',    null, now() - interval '2 days');
   perform privado.aplicar_movimiento(null, 'Sistema (ejemplo)', 'PUN-112C15-SC',  'SALIDA', 4,   'OT-2026-0153', 'Carpintería oficinas',          null, now() - interval '1 day');
+
+  -- Una solicitud pendiente de ejemplo
+  insert into public.solicitudes (id_producto, cantidad, orden_trabajo, destino, nota, nombre_solicitante, creada_en)
+  values ('TOR-M6X20-INOX', 2, 'OT-2026-0160', 'Montaje línea 3', 'Para mañana temprano', 'Sistema (ejemplo)', now() - interval '2 hours');
 end $$;
 
 -- Recargar el esquema de la API para que las funciones nuevas aparezcan de inmediato.
 notify pgrst, 'reload schema';
 
 -- =====================================================================
---  SIGUIENTE PASO (NO lo guarde en GitHub): cree su administrador
---  ejecutando en el SQL Editor, con SU nombre y SU PIN:
+--  SIGUIENTE PASO: cree los usuarios iniciales ejecutando en el SQL Editor
+--  el archivo privado NO_SUBIR_A_GITHUB/usuarios_iniciales.sql
+--  (administrador, almacén, compras y solicitudes, cada uno con su PIN).
 --
---    select privado.crear_admin_inicial('Jefe de Almacén', '739154');
+--  O cree un usuario a mano (perfiles: admin, operario, compras, solicitante):
+--    select privado.crear_usuario_inicial('Jefe de Almacén', '739154', 'admin');
 --
---  Después, los demás operarios se crean desde la pestaña "Operarios".
+--  Después, las demás personas se crean desde Ajustes > Personas con acceso.
 -- =====================================================================
